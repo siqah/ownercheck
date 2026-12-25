@@ -3,17 +3,20 @@ package io.ownercheck.core.model;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
-import java.util.Objects;
 
 /**
  * Framework-independent view of one attack response, plus optional post-attack
  * mutation observation produced by the executor.
+ *
+ * @param ownerBaselineBody User A's representation of the same resource, used for
+ *                          structured leak proof when the canary field is omitted
  */
 public record ResponseSnapshot(
         int httpStatus,
         String body,
         Map<String, String> headers,
-        MutationObservation mutation) {
+        MutationObservation mutation,
+        String ownerBaselineBody) {
 
     public ResponseSnapshot {
         if (httpStatus < 0) {
@@ -24,10 +27,15 @@ public record ResponseSnapshot(
                 ? Map.of()
                 : Collections.unmodifiableMap(new LinkedHashMap<>(headers));
         mutation = mutation == null ? MutationObservation.notObserved() : mutation;
+        ownerBaselineBody = ownerBaselineBody == null ? "" : ownerBaselineBody;
+    }
+
+    public ResponseSnapshot(int httpStatus, String body, Map<String, String> headers, MutationObservation mutation) {
+        this(httpStatus, body, headers, mutation, "");
     }
 
     public ResponseSnapshot(int httpStatus, String body) {
-        this(httpStatus, body, Map.of(), MutationObservation.notObserved());
+        this(httpStatus, body, Map.of(), MutationObservation.notObserved(), "");
     }
 
     public static ResponseSnapshot of(int httpStatus, String body) {

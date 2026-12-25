@@ -1,0 +1,20 @@
+name: ownercheck
+description: Read an ownercheck JSON report, write a job summary, and fail on confirmed BOLA findings.
+inputs:
+  report:
+    description: Path to ownercheck-report.json
+    required: false
+    default: target/ownercheck/ownercheck-report.json
+  fail-on-vulnerable:
+    description: Fail the job when vulnerable findings exist
+    required: false
+    default: "true"
+runs:
+  using: composite
+  steps:
+    - name: Summarize ownercheck report
+      shell: bash
+      env:
+        REPORT: ${{ inputs.report }}
+        FAIL_ON_VULNERABLE: ${{ inputs.fail-on-vulnerable }}
+      run: bash "${GITHUB_ACTION_PATH}/summarize.sh"

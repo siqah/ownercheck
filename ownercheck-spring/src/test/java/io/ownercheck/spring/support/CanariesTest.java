@@ -101,4 +101,18 @@ class CanariesTest {
         assertEquals(Set.of("CANARY-ONE", "OC-TWO"),
                 Canaries.detectIn(List.of("CANARY-ONE", Map.of("deep", "OC-TWO")), objectMapper));
     }
+
+    @Test
+    void detectInStopsAtTheMaximumScanDepth() {
+        Map<String, Object> nested = new LinkedHashMap<>();
+        nested.put("leaf", "OC-TOO-DEEP");
+        for (int i = 0; i < Canaries.MAX_SCAN_DEPTH + 2; i++) {
+            Map<String, Object> parent = new LinkedHashMap<>();
+            parent.put("child", nested);
+            nested = parent;
+        }
+
+        assertEquals(Set.of(), Canaries.detectIn(nested, objectMapper));
+        assertEquals(Set.of("OC-SHALLOW"), Canaries.detectIn(Map.of("name", "OC-SHALLOW"), objectMapper));
+    }
 }

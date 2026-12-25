@@ -15,9 +15,9 @@ import java.lang.reflect.Parameter;
  *
  * <p>Before the first test method of a class, it asks the test instance (which must
  * implement {@link OwnerCheckConfigurer}) for its builder, registers any
- * {@code @OwnerSeed} helpers on the test instance, runs the audit once, and stores the
- * report for the class. Test methods can inject that {@link AuditReport} as a
- * parameter.</p>
+ * {@code @OwnerSeed} and {@code @OwnerAttack} helpers on the test instance, runs the
+ * audit once, and stores the report for the class. Test methods can inject that
+ * {@link AuditReport} as a parameter.</p>
  */
 public final class OwnerCheckExtension implements BeforeEachCallback, ParameterResolver {
 
@@ -38,7 +38,11 @@ public final class OwnerCheckExtension implements BeforeEachCallback, ParameterR
             if (builder == null) {
                 throw new IllegalStateException("configureOwnerCheck() returned null");
             }
-            return builder.seedFrom(testInstance).run();
+            if (!builder.reportDirectoryExplicit()) {
+                builder.reportTo(java.nio.file.Path.of(
+                        "target", "ownercheck", testInstance.getClass().getSimpleName()));
+            }
+            return builder.seedFrom(testInstance).attackBodyFrom(testInstance).run();
         });
     }
 

@@ -3,8 +3,9 @@ package io.ownercheck.core.model;
 /**
  * HTTP methods relevant to ownercheck.
  *
- * <p>{@code POST} endpoints are never attacked as targets in v1; they are used as
- * collection endpoints when ownercheck creates records for User A.</p>
+ * <p>Collection {@code POST} endpoints without a resource id are used to create
+ * records for User A. {@code POST} routes that accept a foreign resource id are
+ * attacked as targets.</p>
  */
 public enum HttpMethod {
     GET,

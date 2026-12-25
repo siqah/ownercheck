@@ -78,6 +78,9 @@ public record TestCase(
             if (isBlank(value) && pathVariables.isEmpty() && queryParams.size() == 1) {
                 value = resource.resourceId();
             }
+            if (isBlank(value) && pathVariables.isEmpty() && looksLikeIdName(name)) {
+                value = resource.resourceId();
+            }
             if (!isBlank(value)) {
                 resolved.put(name, value);
             }
@@ -145,11 +148,12 @@ public record TestCase(
         return Collections.unmodifiableMap(values);
     }
 
-    /** True for PUT, PATCH, and DELETE checks. */
+    /** True for PUT, PATCH, DELETE, and POST-with-id checks. */
     public boolean mutating() {
         return switch (endpoint.httpMethod()) {
             case PUT, PATCH, DELETE -> true;
-            case GET, POST -> false;
+            case POST -> !endpoint.pathVariables().isEmpty() || !endpoint.queryParams().isEmpty();
+            case GET -> false;
         };
     }
 
@@ -181,6 +185,10 @@ public record TestCase(
             }
         }
         return summary.append(" as ").append(actingUserId).toString();
+    }
+
+    private static boolean looksLikeIdName(String name) {
+        return "id".equals(name) || name.endsWith("Id") || name.endsWith("_id");
     }
 
     private static boolean isBlank(String value) {

@@ -13,8 +13,10 @@
     <description>In-process BOLA/IDOR regression testing for Spring Boot</description>
 
     <modules>
+        <module>ownercheck-annotations</module>
         <module>ownercheck-core</module>
         <module>ownercheck-spring</module>
+        <module>ownercheck-testgen</module>
         <module>samples/vulnerable-shop</module>
         <module>samples/secure-shop</module>
     </modules>
@@ -52,6 +54,16 @@
             <dependency>
                 <groupId>io.ownercheck</groupId>
                 <artifactId>ownercheck-spring</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.ownercheck</groupId>
+                <artifactId>ownercheck-annotations</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.ownercheck</groupId>
+                <artifactId>ownercheck-testgen</artifactId>
                 <version>${project.version}</version>
             </dependency>
         </dependencies>

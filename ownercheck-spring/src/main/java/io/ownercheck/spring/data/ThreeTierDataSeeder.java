@@ -7,8 +7,11 @@ import io.ownercheck.core.model.HttpMethod;
 import io.ownercheck.core.model.SeededResource;
 import io.ownercheck.core.model.TestCase;
 import io.ownercheck.spring.discovery.DiscoveredEndpoint;
+import io.ownercheck.spring.discovery.QueryParameter;
 import io.ownercheck.spring.identity.IdentityProvider;
 import io.ownercheck.spring.support.Canaries;
+import io.ownercheck.spring.support.JsonPaths;
+import io.ownercheck.spring.support.MockMvcRequests;
 import org.springframework.http.MediaType;
 import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.test.web.servlet.MockMvc;
@@ -16,9 +19,17 @@ import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.test.web.servlet.request.MockMvcRequestBuilders;
 
+import java.math.BigDecimal;
+import java.math.BigInteger;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.OffsetDateTime;
+import java.time.ZonedDateTime;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -26,13 +37,15 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.UUID;
 
 /**
  * Creates User A's records using the three-tier strategy:
  *
  * <ol>
- *   <li><b>Tier 1</b>: a ready-made {@code SeededResource} or an explicit
- *       {@code .seed(...)} / {@code @OwnerSeed} payload recipe for the creating POST.</li>
+ *   <li><b>Tier 1</b>: a ready-made {@code SeededResource} (verified by a User A GET
+ *       before it is trusted) or an explicit {@code .seed(...)} / {@code @OwnerSeed}
+ *       payload recipe for the creating POST.</li>
  *   <li><b>Tier 2</b>: automatic creation through the matching POST endpoint, using a
  *       synthetic payload with a generated canary and an id parsed from the JSON body
  *       ({@code id}) or the {@code Location} header.</li>
@@ -51,6 +64,8 @@ public final class ThreeTierDataSeeder {
     private final MockMvc mockMvc;
     private final ObjectMapper objectMapper;
     private final SeedRegistry registry;
+    private final IdExtractionConfig idExtraction;
+    private final DirectSeedVerifier directSeedVerifier;
     private final String userAId;
     private final IdentityProvider userA;
     private final AutoPayloadFactory payloadFactory;
@@ -59,16 +74,19 @@ public final class ThreeTierDataSeeder {
             MockMvc mockMvc,
             ObjectMapper objectMapper,
             SeedRegistry registry,
+            IdExtractionConfig idExtraction,
             String userAId,
             IdentityProvider userA) {
         this.mockMvc = Objects.requireNonNull(mockMvc, "mockMvc");
         this.objectMapper = Objects.requireNonNull(objectMapper, "objectMapper");
         this.registry = Objects.requireNonNull(registry, "registry");
+        this.idExtraction = Objects.requireNonNull(idExtraction, "idExtraction");
         if (userAId == null || userAId.isBlank()) {
             throw new IllegalArgumentException("userAId must not be blank");
         }
         this.userAId = userAId;
         this.userA = Objects.requireNonNull(userA, "userA");
+        this.directSeedVerifier = new DirectSeedVerifier(mockMvc, userA);
         this.payloadFactory = new AutoPayloadFactory();
     }
 
@@ -86,9 +104,16 @@ public final class ThreeTierDataSeeder {
             return SeedOutcome.failed("Seed resolution cycle detected at " + targetKey);
         }
         try {
-            SeedOutcome direct = tryDirectSeed(target);
+            SeedOutcome direct = tryDirectSeed(target, allEndpoints);
             if (direct != null) {
                 return direct;
+            }
+
+            if (target.spec().httpMethod() == HttpMethod.POST && target.isAttackTarget()) {
+                SeedOutcome postSeed = seedPostTarget(target, allEndpoints, visiting);
+                if (postSeed != null) {
+                    return postSeed;
+                }
             }
 
             EndpointSpec spec = target.spec();
@@ -123,9 +148,16 @@ public final class ThreeTierDataSeeder {
                                     + ": " + parent.failureReason());
                 }
                 creatorBindings.put(creatorVariable, parent.resource().resourceId());
+                for (Map.Entry<String, String> parentValue : parent.resource().parameterValues().entrySet()) {
+                    if (parentValue.getValue() != null && !parentValue.getValue().isBlank()) {
+                        creatorBindings.putIfAbsent(parentValue.getKey(), parentValue.getValue());
+                    }
+                }
                 String targetVariable = targetPathVariables.get(i);
                 targetBindings.put(targetVariable, parent.resource().resourceId());
-                for (String variable : targetPathVariables) {
+                List<String> targetVariables = new ArrayList<>(targetPathVariables);
+                targetVariables.addAll(spec.queryParams());
+                for (String variable : targetVariables) {
                     String value = parent.resource().parameterValues().get(variable);
                     if (value != null && !value.isBlank()) {
                         targetBindings.putIfAbsent(variable, value);
@@ -136,7 +168,7 @@ public final class ThreeTierDataSeeder {
             SeedRegistry.SeedRecipe recipe = registry.recipe(HttpMethod.POST, collectionPath).orElse(null);
             String tier1Failure = "no explicit .seed(...) recipe or @OwnerSeed payload for POST " + collectionPath;
             if (recipe != null) {
-                CreationAttempt tier1 = createFromRecipe(recipe, collectionPath, creator, creatorBindings);
+                CreationAttempt tier1 = createFromRecipe(recipe, collectionPath, creator, creatorBindings, spec);
                 if (tier1.success()) {
                     return new SeededOutcomeFactory(target, targetBindings).build(
                             tier1, "Tier 1 (explicit seed: " + recipe.origin() + ")");
@@ -170,7 +202,48 @@ public final class ThreeTierDataSeeder {
         }
     }
 
-    private SeedOutcome tryDirectSeed(DiscoveredEndpoint target) {
+    /**
+     * POST targets reuse a User A resource identified by the same path variables.
+     * Collection POST creators are not attack targets and never enter this path.
+     */
+    private SeedOutcome seedPostTarget(
+            DiscoveredEndpoint target, List<DiscoveredEndpoint> allEndpoints, Set<String> visiting) {
+        DiscoveredEndpoint samePathGet = allEndpoints.stream()
+                .filter(endpoint -> endpoint.spec().httpMethod() == HttpMethod.GET)
+                .filter(endpoint -> endpoint.spec().pathTemplate().equals(target.spec().pathTemplate()))
+                .findFirst()
+                .orElse(null);
+        DiscoveredEndpoint source = samePathGet;
+        if (source == null) {
+            source = allEndpoints.stream()
+                    .filter(DiscoveredEndpoint::isAttackTarget)
+                    .filter(endpoint -> endpoint.spec().httpMethod() == HttpMethod.GET)
+                    .filter(endpoint -> target.spec().pathTemplate().startsWith(
+                            endpoint.spec().collectionPath() + "/"))
+                    .findFirst()
+                    .orElse(null);
+        }
+        if (source == null) {
+            return SeedOutcome.failed(
+                    "No GET resource endpoint is available to seed POST target " + target.key());
+        }
+        SeedOutcome seeded = seedInternal(source, allEndpoints, visiting);
+        if (!seeded.isSeeded()) {
+            return SeedOutcome.failed(
+                    "Could not seed POST target " + target.key() + " via " + source.key()
+                            + ": " + seeded.failureReason());
+        }
+        SeededResource resource = seeded.resource();
+        SeededResource rebound = new SeededResource(
+                target.spec(),
+                resource.ownerId(),
+                resource.resourceId(),
+                resource.canaryValues(),
+                resource.parameterValues());
+        return SeedOutcome.seeded(rebound, "POST target seeded via " + source.key());
+    }
+
+    private SeedOutcome tryDirectSeed(DiscoveredEndpoint target, List<DiscoveredEndpoint> allEndpoints) {
         SeededResource seed = registry.directSeedFor(target.spec()).orElse(null);
         if (seed == null) {
             return null;
@@ -185,6 +258,12 @@ public final class ThreeTierDataSeeder {
         if (!missing.isEmpty()) {
             return SeedOutcome.failed(
                     "Tier 1 direct SeededResource for " + target.key() + " is missing parameter binding(s) " + missing);
+        }
+        String verificationFailure = directSeedVerifier.verify(seed, target, allEndpoints);
+        if (verificationFailure != null) {
+            return SeedOutcome.failed(
+                    "Tier 1 direct SeededResource for " + target.key()
+                            + " failed verification as User A: " + verificationFailure);
         }
         return SeedOutcome.seeded(seed, "Tier 1 (direct @OwnerSeed SeededResource)");
     }
@@ -201,7 +280,8 @@ public final class ThreeTierDataSeeder {
             SeedRegistry.SeedRecipe recipe,
             String collectionPath,
             DiscoveredEndpoint creator,
-            Map<String, String> creatorBindings) {
+            Map<String, String> creatorBindings,
+            EndpointSpec targetSpec) {
         Object payload;
         try {
             payload = recipe.payloadSupplier().get();
@@ -212,9 +292,20 @@ public final class ThreeTierDataSeeder {
             return CreationAttempt.failure(recipe.origin() + " supplier returned null");
         }
 
+        Object effectivePayload = payload;
+        if (!creatorBindings.isEmpty()) {
+            try {
+                JsonNode tree = objectMapper.valueToTree(payload);
+                effectivePayload = SeedPayloadBindings.substitute(tree, creatorBindings);
+            } catch (IllegalArgumentException e) {
+                return CreationAttempt.failure(
+                        recipe.origin() + " payload could not be serialized: " + messageOf(e));
+            }
+        }
+
         Set<String> canaries = recipe.canaryValues() != null
                 ? recipe.canaryValues()
-                : Canaries.detectIn(payload, objectMapper);
+                : Canaries.detectIn(effectivePayload, objectMapper);
         if (canaries.isEmpty()) {
             return CreationAttempt.failure(
                     recipe.origin() + " payload contains no canary marker; include a string containing CANARY "
@@ -223,11 +314,11 @@ public final class ThreeTierDataSeeder {
 
         String json;
         try {
-            json = objectMapper.writeValueAsString(payload);
+            json = objectMapper.writeValueAsString(effectivePayload);
         } catch (Exception e) {
             return CreationAttempt.failure(recipe.origin() + " payload could not be serialized: " + messageOf(e));
         }
-        return executeCreate(collectionPath, creator, creatorBindings, json, canaries);
+        return executeCreate(collectionPath, creator, creatorBindings, json, canaries, targetSpec, false);
     }
 
     /**
@@ -254,7 +345,8 @@ public final class ThreeTierDataSeeder {
             return AutoAttempt.failure("synthetic payload could not be serialized: " + messageOf(e));
         }
 
-        CreationAttempt attempt = executeCreate(collectionPath, creator, creatorBindings, json, canaries);
+        CreationAttempt attempt = executeCreate(
+                collectionPath, creator, creatorBindings, json, canaries, target.spec(), true);
         if (!attempt.success()) {
             return AutoAttempt.failure(attempt.failureReason());
         }
@@ -268,7 +360,9 @@ public final class ThreeTierDataSeeder {
             DiscoveredEndpoint creator,
             Map<String, String> creatorBindings,
             String jsonBody,
-            Set<String> canaries) {
+            Set<String> canaries,
+            EndpointSpec targetSpec,
+            boolean synthesizeQueryDefaults) {
         List<String> pathVariables = new EndpointSpec(HttpMethod.POST, collectionPath).placeholderNames();
         Object[] uriVariables = new Object[pathVariables.size()];
         for (int i = 0; i < pathVariables.size(); i++) {
@@ -280,10 +374,21 @@ public final class ThreeTierDataSeeder {
             uriVariables[i] = value;
         }
 
+        QueryResolution query = resolveCreatorQuery(
+                creator, collectionPath, creatorBindings, synthesizeQueryDefaults);
+        if (!query.success()) {
+            return CreationAttempt.failure(query.failureReason());
+        }
+        Map<String, String> queryValues = query.values();
+
         String resolvedPath = resolvePath(collectionPath, pathVariables, uriVariables);
+        String displayPath = withQuery(resolvedPath, queryValues);
         MockHttpServletRequestBuilder request = MockMvcRequestBuilders.request(
                 org.springframework.http.HttpMethod.POST, collectionPath, uriVariables);
-        request.accept(MediaType.APPLICATION_JSON);
+        MockMvcRequests.acceptJson(request);
+        for (Map.Entry<String, String> entry : queryValues.entrySet()) {
+            MockMvcRequests.param(request, entry.getKey(), entry.getValue());
+        }
         if (jsonBody != null) {
             MediaType contentType = MediaType.APPLICATION_JSON;
             if (creator != null && creator.spec().requiredContentType() != null) {
@@ -294,7 +399,7 @@ public final class ThreeTierDataSeeder {
                             "Invalid declared content type '" + creator.spec().requiredContentType() + "'");
                 }
             }
-            request.contentType(contentType).content(jsonBody);
+            MockMvcRequests.jsonBody(request, contentType, jsonBody);
         }
 
         try {
@@ -307,7 +412,7 @@ public final class ThreeTierDataSeeder {
         try {
             result = mockMvc.perform(request).andReturn();
         } catch (Exception e) {
-            return CreationAttempt.failure("POST " + resolvedPath + " could not be executed: " + messageOf(e));
+            return CreationAttempt.failure("POST " + displayPath + " could not be executed: " + messageOf(e));
         }
 
         MockHttpServletResponse response = result.getResponse();
@@ -320,36 +425,234 @@ public final class ThreeTierDataSeeder {
         }
         if (status < 200 || status >= 300) {
             return CreationAttempt.failure(
-                    "POST " + resolvedPath + " returned HTTP " + status + snippet(body));
+                    "POST " + displayPath + " returned HTTP " + status + snippet(body));
         }
 
-        String id = extractId(body, response.getHeader("Location"));
-        if (id == null) {
+        IdExtractionConfig.TargetConfig targetIds = idExtraction.forTarget(targetSpec.pathTemplate());
+        Extraction extraction = extractResponseBindings(
+                body, response.getHeader("Location"), targetSpec, targetIds);
+        if (!extraction.success()) {
             return CreationAttempt.failure(
-                    "POST " + resolvedPath + " returned HTTP " + status
-                            + " but no id was found in JSON field 'id' or the Location header" + snippet(body));
+                    "POST " + displayPath + " returned HTTP " + status + " but "
+                            + extraction.failureReason() + snippet(body));
         }
-        return CreationAttempt.success(id, canaries);
+        return CreationAttempt.success(
+                extraction.resourceId(), canaries, extraction.bindings(), queryValues);
     }
 
-    private String extractId(String body, String location) {
-        if (body != null && !body.isBlank()) {
-            try {
-                JsonNode root = objectMapper.readTree(body);
-                JsonNode idNode = root == null ? null : root.get("id");
-                if (idNode == null && root != null && root.path("data").isObject()) {
-                    idNode = root.path("data").get("id");
+    private QueryResolution resolveCreatorQuery(
+            DiscoveredEndpoint creator,
+            String collectionPath,
+            Map<String, String> creatorBindings,
+            boolean synthesizeDefaults) {
+        Map<String, String> configured = registry.queryFor(HttpMethod.POST, collectionPath).orElse(Map.of());
+        List<QueryParameter> declared = creator == null ? List.of() : creator.queryParameters();
+        Map<String, String> values = new LinkedHashMap<>();
+        List<String> missing = new ArrayList<>();
+        Set<String> declaredNames = new LinkedHashSet<>();
+        for (QueryParameter parameter : declared) {
+            declaredNames.add(parameter.name());
+            String value = configured.get(parameter.name());
+            if (value == null) {
+                String binding = creatorBindings.get(parameter.name());
+                if (binding != null && !binding.isBlank()) {
+                    value = binding;
                 }
-                if (idNode != null && (idNode.isNumber() || idNode.isTextual())) {
-                    String id = idNode.asText().trim();
-                    if (!id.isEmpty()) {
-                        return id;
+            }
+            if (value == null && parameter.required()) {
+                if (synthesizeDefaults) {
+                    value = synthesizeQueryDefault(parameter.type());
+                    if (value == null) {
+                        return QueryResolution.failure(
+                                "Cannot synthesize required creator query parameter '" + parameter.name()
+                                        + "' of type " + parameter.type().getSimpleName()
+                                        + " for POST " + collectionPath);
                     }
+                } else {
+                    missing.add(parameter.name());
                 }
-            } catch (Exception ignored) {
-                // Fall through to the Location header.
+            }
+            if (value != null) {
+                values.put(parameter.name(), value);
             }
         }
+        if (!missing.isEmpty()) {
+            return QueryResolution.failure(
+                    "POST " + collectionPath + " is missing required creator query parameter(s) " + missing
+                            + "; configure them with .seedQuery(...) or @OwnerSeed(query = ...)");
+        }
+        for (Map.Entry<String, String> entry : configured.entrySet()) {
+            if (!declaredNames.contains(entry.getKey())) {
+                values.put(entry.getKey(), entry.getValue());
+            }
+        }
+        return QueryResolution.success(values);
+    }
+
+    private static String synthesizeQueryDefault(Class<?> type) {
+        if (type == String.class || type == CharSequence.class) {
+            return "ownercheck";
+        }
+        if (type == boolean.class || type == Boolean.class) {
+            return "true";
+        }
+        if (type == char.class || type == Character.class) {
+            return "a";
+        }
+        if (type == int.class || type == Integer.class
+                || type == long.class || type == Long.class
+                || type == short.class || type == Short.class
+                || type == byte.class || type == Byte.class
+                || type == BigInteger.class || type == BigDecimal.class || type == Number.class) {
+            return "1";
+        }
+        if (type == double.class || type == Double.class
+                || type == float.class || type == Float.class) {
+            return "1.0";
+        }
+        if (type.isEnum()) {
+            Object[] constants = type.getEnumConstants();
+            return constants == null || constants.length == 0
+                    ? null
+                    : ((Enum<?>) constants[0]).name();
+        }
+        if (type == UUID.class) {
+            return UUID.randomUUID().toString();
+        }
+        if (type == LocalDate.class) {
+            return LocalDate.now().toString();
+        }
+        if (type == LocalDateTime.class) {
+            return LocalDateTime.now().toString();
+        }
+        if (type == Instant.class) {
+            return Instant.now().toString();
+        }
+        if (type == OffsetDateTime.class) {
+            return OffsetDateTime.now().toString();
+        }
+        if (type == ZonedDateTime.class) {
+            return ZonedDateTime.now().toString();
+        }
+        return null;
+    }
+
+    private static String withQuery(String path, Map<String, String> queryValues) {
+        if (queryValues.isEmpty()) {
+            return path;
+        }
+        StringBuilder result = new StringBuilder(path).append('?');
+        boolean first = true;
+        for (Map.Entry<String, String> entry : queryValues.entrySet()) {
+            if (!first) {
+                result.append('&');
+            }
+            result.append(entry.getKey()).append('=').append(entry.getValue());
+            first = false;
+        }
+        return result.toString();
+    }
+
+    private Extraction extractResponseBindings(
+            String body, String location, EndpointSpec targetSpec, IdExtractionConfig.TargetConfig config) {
+        JsonNode root = parseBody(body);
+        if (config.hasBindings()) {
+            List<String> knownParameters = new ArrayList<>();
+            knownParameters.addAll(targetSpec.pathVariables());
+            knownParameters.addAll(targetSpec.queryParams());
+            List<String> unknown = config.bindings().keySet().stream()
+                    .filter(parameter -> !knownParameters.contains(parameter))
+                    .toList();
+            if (!unknown.isEmpty()) {
+                return Extraction.failure(
+                        "idBindings references parameter(s) " + unknown + " that are not path variables or query parameters of "
+                                + targetSpec.pathTemplate());
+            }
+            Map<String, String> values = new LinkedHashMap<>();
+            List<String> missing = new ArrayList<>();
+            for (Map.Entry<String, String> entry : config.bindings().entrySet()) {
+                String value = root == null ? null : JsonPaths.read(root, entry.getValue());
+                if (value == null) {
+                    missing.add(entry.getKey() + " -> " + entry.getValue());
+                } else {
+                    values.put(entry.getKey(), value);
+                }
+            }
+            if (!missing.isEmpty()) {
+                return Extraction.failure("could not extract id binding(s) " + missing + " from the JSON response");
+            }
+            return Extraction.composite(selectResourceId(targetSpec, values), values);
+        }
+
+        String explicitPath = config.explicitIdPath();
+        if (explicitPath != null) {
+            String id = root == null ? null : JsonPaths.read(root, explicitPath);
+            if (id == null) {
+                return Extraction.failure("no id was found at configured JSON path '" + explicitPath + "'");
+            }
+            return Extraction.single(id);
+        }
+
+        List<String> candidates = defaultIdPaths(targetSpec);
+        if (root != null) {
+            for (String candidate : candidates) {
+                String id = JsonPaths.read(root, candidate);
+                if (id != null) {
+                    return Extraction.single(id);
+                }
+            }
+        }
+        String locationId = locationId(location);
+        if (locationId != null) {
+            return Extraction.single(locationId);
+        }
+        return Extraction.failure(
+                "no id was found in JSON paths " + candidates + " or the Location header");
+    }
+
+    private JsonNode parseBody(String body) {
+        if (body == null || body.isBlank()) {
+            return null;
+        }
+        try {
+            return objectMapper.readTree(body);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private static List<String> defaultIdPaths(EndpointSpec targetSpec) {
+        LinkedHashSet<String> paths = new LinkedHashSet<>();
+        paths.add("id");
+        paths.add("uuid");
+        paths.add("orderId");
+        if (!targetSpec.pathVariables().isEmpty()) {
+            List<String> variables = targetSpec.pathVariables();
+            paths.add(variables.get(variables.size() - 1));
+        } else if (targetSpec.queryParams().size() == 1) {
+            paths.add(targetSpec.queryParams().get(0));
+        }
+        paths.add("data.id");
+        return List.copyOf(paths);
+    }
+
+    private static String selectResourceId(EndpointSpec targetSpec, Map<String, String> bindings) {
+        if (!targetSpec.pathVariables().isEmpty()) {
+            List<String> variables = targetSpec.pathVariables();
+            String lastPathVariable = variables.get(variables.size() - 1);
+            if (bindings.containsKey(lastPathVariable)) {
+                return bindings.get(lastPathVariable);
+            }
+        }
+        for (String queryParam : targetSpec.queryParams()) {
+            if (bindings.containsKey(queryParam)) {
+                return bindings.get(queryParam);
+            }
+        }
+        return bindings.values().iterator().next();
+    }
+
+    private static String locationId(String location) {
         if (location == null || location.isBlank()) {
             return null;
         }
@@ -452,6 +755,21 @@ public final class ThreeTierDataSeeder {
         return throwable.getMessage() == null ? throwable.getClass().getSimpleName() : throwable.getMessage();
     }
 
+    private record QueryResolution(Map<String, String> values, String failureReason) {
+        static QueryResolution success(Map<String, String> values) {
+            return new QueryResolution(
+                    Collections.unmodifiableMap(new LinkedHashMap<>(values)), "");
+        }
+
+        static QueryResolution failure(String reason) {
+            return new QueryResolution(Map.of(), reason);
+        }
+
+        boolean success() {
+            return failureReason.isEmpty();
+        }
+    }
+
     private record AutoAttempt(SeedOutcome outcome, String failureReason) {
         static AutoAttempt success(SeedOutcome outcome) {
             return new AutoAttempt(outcome, "");
@@ -462,13 +780,47 @@ public final class ThreeTierDataSeeder {
         }
     }
 
-    private record CreationAttempt(boolean success, String resourceId, Set<String> canaries, String failureReason) {
-        static CreationAttempt success(String resourceId, Set<String> canaries) {
-            return new CreationAttempt(true, resourceId, Set.copyOf(canaries), "");
+    private record Extraction(String resourceId, Map<String, String> bindings, String failureReason) {
+        static Extraction single(String resourceId) {
+            return new Extraction(resourceId, Map.of(), "");
+        }
+
+        static Extraction composite(String resourceId, Map<String, String> bindings) {
+            return new Extraction(resourceId, Map.copyOf(bindings), "");
+        }
+
+        static Extraction failure(String reason) {
+            return new Extraction(null, Map.of(), reason);
+        }
+
+        boolean success() {
+            return resourceId != null;
+        }
+    }
+
+    private record CreationAttempt(
+            boolean success,
+            String resourceId,
+            Set<String> canaries,
+            Map<String, String> extractedBindings,
+            Map<String, String> creatorQueryParameters,
+            String failureReason) {
+        static CreationAttempt success(
+                String resourceId,
+                Set<String> canaries,
+                Map<String, String> extractedBindings,
+                Map<String, String> creatorQueryParameters) {
+            return new CreationAttempt(
+                    true,
+                    resourceId,
+                    Set.copyOf(canaries),
+                    Map.copyOf(extractedBindings),
+                    Map.copyOf(creatorQueryParameters),
+                    "");
         }
 
         static CreationAttempt failure(String reason) {
-            return new CreationAttempt(false, null, Set.of(), reason);
+            return new CreationAttempt(false, null, Set.of(), Map.of(), Map.of(), reason);
         }
     }
 
@@ -486,13 +838,20 @@ public final class ThreeTierDataSeeder {
         private SeedOutcome build(CreationAttempt attempt, String tier) {
             EndpointSpec spec = target.spec();
             Map<String, String> bindings = new LinkedHashMap<>(parentBindings);
+            for (String queryParam : spec.queryParams()) {
+                String value = attempt.creatorQueryParameters().get(queryParam);
+                if (value != null && !value.isBlank()) {
+                    bindings.put(queryParam, value);
+                }
+            }
+            bindings.putAll(attempt.extractedBindings());
 
             if (!spec.pathVariables().isEmpty()) {
                 String lastPathVariable = spec.pathVariables().get(spec.pathVariables().size() - 1);
                 bindings.put(lastPathVariable, attempt.resourceId());
             } else if (spec.queryParams().size() == 1) {
-                bindings.put(spec.queryParams().get(0), attempt.resourceId());
-            } else if (spec.queryParams().size() > 1) {
+                bindings.putIfAbsent(spec.queryParams().get(0), attempt.resourceId());
+            } else if (spec.queryParams().size() > 1 && attempt.extractedBindings().isEmpty()) {
                 return SeedOutcome.failed(
                         "Created " + target.key() + " (" + tier + ") but the route has "
                                 + spec.queryParams().size() + " query parameters and only the created id is known: "

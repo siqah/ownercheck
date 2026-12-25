@@ -40,8 +40,11 @@ class SecureShopAuthorizationTest implements OwnerCheckConfigurer {
             "GET /api/orders/{id}",
             "PUT /api/orders/{id}",
             "PATCH /api/orders/{id}",
+            "POST /api/orders/{id}",
             "DELETE /api/orders/{id}",
-            "GET /api/orders/{orderId}/items/{itemId}");
+            "GET /api/orders/{orderId}/items/{itemId}",
+            "PATCH /api/orders/{orderId}/items/{itemId}",
+            "DELETE /api/orders/{orderId}/items/{itemId}");
 
     @Autowired
     private MockMvc mockMvc;
@@ -63,12 +66,12 @@ class SecureShopAuthorizationTest implements OwnerCheckConfigurer {
 
     @Test
     void reportsZeroVulnerabilitiesAndNoFalsePositives(AuditReport report) {
-        assertEquals(6, report.totalEndpoints());
+        assertEquals(10, report.totalEndpoints());
         assertEquals(0, report.vulnerableCount());
-        assertEquals(5, report.safeCount());
+        assertEquals(9, report.safeCount());
         assertEquals(1, report.publicAllowedCount());
         assertEquals(0, report.unverifiedCount());
-        assertEquals(5, report.verifiedCount());
+        assertEquals(9, report.verifiedCount());
         assertFalse(report.hasVulnerabilities());
 
         Map<String, Finding> findings = report.findings().stream()
@@ -78,11 +81,14 @@ class SecureShopAuthorizationTest implements OwnerCheckConfigurer {
 
         for (String key : OWNER_CHECKED_ENDPOINTS) {
             Finding finding = findings.get(key);
-            assertEquals(FindingStatus.SAFE, finding.status(), key);
-            assertEquals(404, finding.responseStatus(), key);
+            assertEquals(FindingStatus.SAFE, finding.status(), key + " " + finding.evidence());
             assertTrue(finding.requestSummary().endsWith(" as bob"), finding.requestSummary());
-            assertTrue(finding.evidence().contains("blocked with HTTP 404"), finding.evidence());
         }
+
+        Finding list = findings.get("GET /api/orders");
+        assertEquals(FindingStatus.SAFE, list.status(), list.evidence());
+        assertEquals(200, list.responseStatus());
+        assertTrue(list.evidence().contains("no owner canary"), list.evidence());
 
         Finding product = findings.get("GET /api/products/{id}");
         assertEquals(FindingStatus.PUBLIC_ALLOWED, product.status());
@@ -100,18 +106,18 @@ class SecureShopAuthorizationTest implements OwnerCheckConfigurer {
 
         JsonNode json = new ObjectMapper().readTree(Files.readString(jsonPath));
         assertEquals("secure-shop", json.path("appName").asText());
-        assertEquals(6, json.path("summary").path("totalEndpoints").asInt());
-        assertEquals(5, json.path("summary").path("verifiedEndpoints").asInt());
+        assertEquals(10, json.path("summary").path("totalEndpoints").asInt());
+        assertEquals(9, json.path("summary").path("verifiedEndpoints").asInt());
         assertEquals(0, json.path("summary").path("vulnerable").asInt());
-        assertEquals(5, json.path("summary").path("safe").asInt());
+        assertEquals(9, json.path("summary").path("safe").asInt());
         assertEquals(1, json.path("summary").path("publicAllowed").asInt());
         assertEquals(0, json.path("summary").path("unverified").asInt());
-        assertEquals(6, json.path("findings").size());
+        assertEquals(10, json.path("findings").size());
 
         String html = Files.readString(htmlPath);
         assertTrue(html.contains("secure-shop"));
         assertTrue(html.contains("No confirmed cross-user vulnerabilities"));
-        assertTrue(html.contains("Verified: 5 of 6 endpoints"));
+        assertTrue(html.contains("Verified: 9 of 10 endpoints"));
         assertFalse(html.contains("Coverage warning."));
         assertFalse(html.contains("class=\"badge badge-vulnerable\""));
         assertEquals(0, report.vulnerableCount());

@@ -1,6 +1,6 @@
 package io.ownercheck.samples.vulnerable;
 
-import io.ownercheck.spring.junit.PublicEndpoint;
+import io.ownercheck.junit.PublicEndpoint;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;

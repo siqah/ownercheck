@@ -178,6 +178,72 @@ class SeedRegistryTest {
     }
 
     @Test
+    void registersCreatorQueryValuesWithNormalizedPaths() {
+        SeedRegistry registry = new SeedRegistry();
+        registry.registerQuery(HttpMethod.POST, "api/orders/", Map.of("tenantId", "acme", "priority", "1"));
+
+        assertEquals(Map.of("tenantId", "acme", "priority", "1"),
+                registry.queryFor(HttpMethod.POST, "/api/orders").orElseThrow());
+        assertTrue(registry.queryFor(HttpMethod.GET, "/api/orders").isEmpty());
+        assertTrue(registry.queryFor(HttpMethod.POST, "/api/other").isEmpty());
+    }
+
+    @Test
+    void rejectsInvalidSeedQueryRegistrations() {
+        SeedRegistry registry = new SeedRegistry();
+
+        for (HttpMethod method : HttpMethod.values()) {
+            if (method == HttpMethod.POST) {
+                continue;
+            }
+            IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                    () -> registry.registerQuery(method, "/api/items", Map.of("tenantId", "acme")));
+            assertTrue(error.getMessage().contains("POST"), error.getMessage());
+        }
+        assertThrows(NullPointerException.class,
+                () -> registry.registerQuery(null, "/api/items", Map.of("tenantId", "acme")));
+        assertThrows(NullPointerException.class,
+                () -> registry.registerQuery(HttpMethod.POST, "/api/items", null));
+        assertThrows(IllegalArgumentException.class,
+                () -> registry.registerQuery(HttpMethod.POST, "/api/items", Map.of(" ", "acme")));
+        assertThrows(IllegalArgumentException.class,
+                () -> registry.registerQuery(HttpMethod.POST, "/api/items", Map.of("tenantId", " ")));
+    }
+
+    @Test
+    void parsesOwnerSeedQueryAttributeValuesAndExplicitConfigurationWins() {
+        SeedRegistry annotated = new SeedRegistry();
+        annotated.registerFrom(new QueryPayloadFixture());
+
+        Map<String, String> parsed = annotated.queryFor(HttpMethod.POST, "/api/orders").orElseThrow();
+        assertEquals(Map.of("tenantId", "acme", "scope", "team=a"), parsed);
+
+        SeedRegistry explicit = new SeedRegistry();
+        explicit.registerQuery(HttpMethod.POST, "/api/orders/", Map.of("tenantId", "explicit"));
+        explicit.registerFrom(new QueryPayloadFixture());
+
+        assertEquals(Map.of("tenantId", "explicit"),
+                explicit.queryFor(HttpMethod.POST, "/api/orders").orElseThrow());
+    }
+
+    @Test
+    void rejectsMalformedOwnerSeedQueryEntries() {
+        SeedRegistry registry = new SeedRegistry();
+
+        IllegalArgumentException missingSeparator = assertThrows(IllegalArgumentException.class,
+                () -> registry.registerFrom(new MissingSeparatorQueryFixture()));
+        assertTrue(missingSeparator.getMessage().contains("name=value"), missingSeparator.getMessage());
+
+        IllegalArgumentException blankValue = assertThrows(IllegalArgumentException.class,
+                () -> registry.registerFrom(new BlankValueQueryFixture()));
+        assertTrue(blankValue.getMessage().contains("non-blank"), blankValue.getMessage());
+
+        IllegalArgumentException duplicate = assertThrows(IllegalArgumentException.class,
+                () -> registry.registerFrom(new QueryPayloadFixture.DuplicateQueryFixture()));
+        assertTrue(duplicate.getMessage().contains("duplicate query parameter"), duplicate.getMessage());
+    }
+
+    @Test
     void recipeKeyRequiresBothMethodAndPath() {
         assertThrows(NullPointerException.class, () -> new RecipeKey(null, "/api/orders"));
         assertThrows(NullPointerException.class, () -> new RecipeKey(HttpMethod.POST, null));
@@ -261,6 +327,34 @@ class SeedRegistryTest {
         @OwnerSeed(endpoint = "/api/orders")
         Object boom() {
             throw new IllegalStateException("boom");
+        }
+    }
+
+    static class QueryPayloadFixture {
+        @OwnerSeed(endpoint = "/api/orders", query = {"tenantId=acme", "scope=team=a"})
+        Object payload() {
+            return Map.of("label", "CANARY-QUERY");
+        }
+
+        static class DuplicateQueryFixture {
+            @OwnerSeed(endpoint = "/api/orders", query = {"tenantId=one", "tenantId=two"})
+            Object payload() {
+                return Map.of("label", "CANARY-QUERY");
+            }
+        }
+    }
+
+    static class MissingSeparatorQueryFixture {
+        @OwnerSeed(endpoint = "/api/orders", query = {"tenantId"})
+        Object payload() {
+            return Map.of("label", "CANARY-QUERY");
+        }
+    }
+
+    static class BlankValueQueryFixture {
+        @OwnerSeed(endpoint = "/api/orders", query = {"tenantId="})
+        Object payload() {
+            return Map.of("label", "CANARY-QUERY");
         }
     }
 }

@@ -26,4 +26,11 @@ public @interface OwnerSeed {
 
     /** HTTP method of the creating endpoint. */
     String method() default "POST";
+
+    /**
+     * Query parameters to send with the creating POST, each written as {@code name=value}.
+     * Values may contain {@code =} after the first separator. Explicit {@code .seedQuery(...)}
+     * configuration wins over these entries for the same creating endpoint.
+     */
+    String[] query() default {};
 }

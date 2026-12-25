@@ -14,9 +14,9 @@ import java.util.Objects;
 /**
  * Default planner: one test per matching seed and endpoint, read-only checks first.
  *
- * <p>Ordering is stable: all {@code GET} checks run first, then {@code PUT},
- * {@code PATCH}, and {@code DELETE}. Within the same method, discovery order is
- * preserved. {@code POST} endpoints are collection/creator endpoints and are never
+ * <p>Ordering is stable: all {@code GET} checks run first, then {@code POST} targets
+ * that carry a foreign resource id, then {@code PUT}, {@code PATCH}, and
+ * {@code DELETE}. Collection {@code POST} creators without a resource id are never
  * planned as targets.</p>
  */
 public final class DefaultAttackPlanner implements AttackPlanner {
@@ -43,7 +43,7 @@ public final class DefaultAttackPlanner implements AttackPlanner {
 
         List<TestCase> planned = new ArrayList<>();
         for (EndpointSpec endpoint : endpoints) {
-            if (!isTargetMethod(endpoint.httpMethod())) {
+            if (!isTargetMethod(endpoint)) {
                 continue;
             }
             for (SeededResource seed : matchingSeeds(endpoint, seeds)) {
@@ -55,7 +55,6 @@ public final class DefaultAttackPlanner implements AttackPlanner {
             }
         }
 
-        // List.sort is stable, so equal-priority cases keep discovery/seed order.
         planned.sort(Comparator.comparingInt(testCase -> methodPriority(testCase.endpoint().httpMethod())));
         return List.copyOf(planned);
     }
@@ -63,7 +62,8 @@ public final class DefaultAttackPlanner implements AttackPlanner {
     /**
      * Seeds whose endpoint is exactly the target win. If there is no exact match,
      * seeds for the same path template (for example a seed declared for GET while
-     * planning PUT) are reused.
+     * planning PUT) are reused. Collection GET lists reuse any seed whose collection
+     * path matches.
      */
     private static List<SeededResource> matchingSeeds(EndpointSpec endpoint, List<SeededResource> seeds) {
         List<SeededResource> exact = seeds.stream()
@@ -72,25 +72,52 @@ public final class DefaultAttackPlanner implements AttackPlanner {
         if (!exact.isEmpty()) {
             return exact;
         }
-        return seeds.stream()
+        List<SeededResource> samePath = seeds.stream()
                 .filter(seed -> seed.endpoint().pathTemplate().equals(endpoint.pathTemplate()))
+                .toList();
+        if (!samePath.isEmpty()) {
+            return samePath;
+        }
+        if (isCollectionList(endpoint)) {
+            return seeds.stream()
+                    .filter(seed -> seed.endpoint().collectionPath().equals(endpoint.pathTemplate())
+                            || seed.endpoint().pathTemplate().equals(endpoint.pathTemplate()))
+                    .toList();
+        }
+        return seeds.stream()
+                .filter(seed -> endpoint.pathTemplate().startsWith(seed.endpoint().pathTemplate() + "/")
+                        || seed.endpoint().collectionPath().equals(endpoint.collectionPath()))
                 .toList();
     }
 
-    private static boolean isTargetMethod(HttpMethod method) {
-        return method == HttpMethod.GET
+    static boolean isTargetMethod(EndpointSpec endpoint) {
+        HttpMethod method = endpoint.httpMethod();
+        if (method == HttpMethod.GET
                 || method == HttpMethod.PUT
                 || method == HttpMethod.PATCH
-                || method == HttpMethod.DELETE;
+                || method == HttpMethod.DELETE) {
+            return true;
+        }
+        return method == HttpMethod.POST && !endpoint.pathVariables().isEmpty();
+    }
+
+    static boolean hasResourceId(EndpointSpec endpoint) {
+        return !endpoint.pathVariables().isEmpty() || !endpoint.queryParams().isEmpty();
+    }
+
+    static boolean isCollectionList(EndpointSpec endpoint) {
+        return endpoint.httpMethod() == HttpMethod.GET
+                && endpoint.pathVariables().isEmpty()
+                && endpoint.queryParams().isEmpty();
     }
 
     private static int methodPriority(HttpMethod method) {
         return switch (method) {
             case GET -> 0;
-            case PUT -> 1;
-            case PATCH -> 2;
-            case DELETE -> 3;
-            case POST -> 4;
+            case POST -> 1;
+            case PUT -> 2;
+            case PATCH -> 3;
+            case DELETE -> 4;
         };
     }
 }

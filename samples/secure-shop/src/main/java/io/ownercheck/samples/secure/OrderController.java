@@ -31,6 +31,12 @@ class OrderController {
         this.store = store;
     }
 
+    @GetMapping
+    java.util.List<OrderResponse> listOrders(HttpServletRequest request) {
+        String user = AuthSupport.requireUser(request);
+        return store.listOrdersFor(user).stream().map(OrderController::toResponse).toList();
+    }
+
     @PostMapping(consumes = MediaType.APPLICATION_JSON_VALUE)
     ResponseEntity<OrderResponse> createOrder(
             @RequestBody CreateOrderRequest body, HttpServletRequest request) {
@@ -82,6 +88,14 @@ class OrderController {
         return ResponseEntity.noContent().build();
     }
 
+    @PostMapping("/{id}")
+    ResponseEntity<Void> cancelOrder(@PathVariable long id, HttpServletRequest request) {
+        String user = AuthSupport.requireUser(request);
+        requireOwnedOrder(id, user);
+        store.deleteOrder(id);
+        return ResponseEntity.noContent().build();
+    }
+
     @PostMapping(path = "/{orderId}/items", consumes = MediaType.APPLICATION_JSON_VALUE)
     ResponseEntity<ItemResponse> createItem(
             @PathVariable long orderId,
@@ -94,6 +108,35 @@ class OrderController {
         return ResponseEntity
                 .created(URI.create("/api/orders/" + orderId + "/items/" + item.id()))
                 .body(toResponse(item));
+    }
+
+    @PatchMapping(path = "/{orderId}/items/{itemId}", consumes = MediaType.APPLICATION_JSON_VALUE)
+    ItemResponse patchItem(
+            @PathVariable long orderId,
+            @PathVariable long itemId,
+            @RequestBody CreateItemRequest body,
+            HttpServletRequest request) {
+        String user = AuthSupport.requireUser(request);
+        requireOwnedOrder(orderId, user);
+        ShopStore.ShopItem item = store.findItem(itemId)
+                .filter(found -> found.orderId() == orderId && found.ownerId().equals(user))
+                .orElseThrow(OrderController::notFound);
+        String name = requireName(body == null ? null : body.name());
+        return toResponse(store.replaceItemName(item.id(), name).orElseThrow(OrderController::notFound));
+    }
+
+    @DeleteMapping("/{orderId}/items/{itemId}")
+    ResponseEntity<Void> deleteItem(
+            @PathVariable long orderId,
+            @PathVariable long itemId,
+            HttpServletRequest request) {
+        String user = AuthSupport.requireUser(request);
+        requireOwnedOrder(orderId, user);
+        store.findItem(itemId)
+                .filter(found -> found.orderId() == orderId && found.ownerId().equals(user))
+                .orElseThrow(OrderController::notFound);
+        store.deleteItem(itemId);
+        return ResponseEntity.noContent().build();
     }
 
     @GetMapping("/{orderId}/items/{itemId}")

@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>io.ownercheck</groupId>
+        <artifactId>ownercheck-parent</artifactId>
+        <version>0.1.0-SNAPSHOT</version>
+    </parent>
+
+    <artifactId>ownercheck-annotations</artifactId>
+    <name>ownercheck-annotations</name>
+    <description>Compile-safe annotations for marking public endpoints without depending on ownercheck-spring</description>
+
+    <dependencies>
+        <dependency>
+            <groupId>io.ownercheck</groupId>
+            <artifactId>ownercheck-core</artifactId>
+        </dependency>
+    </dependencies>
+</project>

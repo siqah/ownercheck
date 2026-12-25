@@ -30,6 +30,7 @@ public final class DefaultReportWriter implements ReportWriter {
             Files.createDirectories(outputDir);
             Files.writeString(outputDir.resolve(JSON_FILE_NAME), toJson(report), StandardCharsets.UTF_8);
             Files.writeString(outputDir.resolve(HTML_FILE_NAME), toHtml(report), StandardCharsets.UTF_8);
+            new SarifReportWriter().write(report, outputDir);
         } catch (IOException e) {
             throw new UncheckedIOException("Failed to write ownercheck report to " + outputDir.toAbsolutePath(), e);
         }

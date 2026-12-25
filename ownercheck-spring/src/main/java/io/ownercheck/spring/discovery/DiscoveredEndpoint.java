@@ -4,6 +4,7 @@ import io.ownercheck.core.model.EndpointSpec;
 import io.ownercheck.core.model.HttpMethod;
 import org.springframework.web.method.HandlerMethod;
 
+import java.util.List;
 import java.util.Objects;
 
 /**
@@ -37,13 +38,28 @@ public record DiscoveredEndpoint(EndpointSpec spec, HandlerMethod handlerMethod,
         return requestBodyType() != null;
     }
 
-    /** True for the methods ownercheck attacks in v1. */
+    /** Returns declared query parameter metadata, including requiredness and type. */
+    public List<QueryParameter> queryParameters() {
+        return SpringEndpointDiscovery.queryParameters(handlerMethod);
+    }
+
+    /** True for the methods ownercheck attacks, including POST routes with a resource id. */
     public boolean isAttackTarget() {
         HttpMethod method = spec.httpMethod();
-        return method == HttpMethod.GET
+        if (method == HttpMethod.GET
                 || method == HttpMethod.PUT
                 || method == HttpMethod.PATCH
-                || method == HttpMethod.DELETE;
+                || method == HttpMethod.DELETE) {
+            return true;
+        }
+        return method == HttpMethod.POST && !spec.pathVariables().isEmpty();
+    }
+
+    /** True for collection GET lists such as {@code GET /api/orders}. */
+    public boolean isCollectionList() {
+        return spec.httpMethod() == HttpMethod.GET
+                && spec.pathVariables().isEmpty()
+                && spec.queryParams().isEmpty();
     }
 
     public String key() {

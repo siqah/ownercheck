@@ -2,26 +2,29 @@ package io.ownercheck.spring.discovery;
 
 import io.ownercheck.core.model.EndpointSpec;
 import io.ownercheck.core.model.HttpMethod;
-import io.ownercheck.spring.junit.PublicEndpoint;
+import io.ownercheck.junit.PublicEndpoint;
+import org.springframework.core.DefaultParameterNameDiscoverer;
+import org.springframework.core.MethodParameter;
+import org.springframework.core.ParameterNameDiscoverer;
 import org.springframework.core.annotation.AnnotatedElementUtils;
-import org.springframework.core.annotation.SynthesizingMethodParameter;
 import org.springframework.stereotype.Controller;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestMethod;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.bind.annotation.ValueConstants;
 import org.springframework.web.method.HandlerMethod;
 import org.springframework.web.servlet.mvc.method.RequestMappingInfo;
 import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping;
 
-import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -36,6 +39,7 @@ import java.util.stream.Collectors;
 public final class SpringEndpointDiscovery {
 
     private static final String PUBLIC_ANNOTATION_EVIDENCE = "@PublicEndpoint";
+    private static final ParameterNameDiscoverer PARAMETER_NAMES = new DefaultParameterNameDiscoverer();
 
     private final RequestMappingHandlerMapping handlerMapping;
 
@@ -61,7 +65,8 @@ public final class SpringEndpointDiscovery {
             HandlerMethod handlerMethod = entry.getValue();
 
             // Only application controllers are audited; framework endpoints are noise.
-            if (!isApplicationController(handlerMethod)) {
+            if (!isApplicationController(handlerMethod)
+                    || handlerMethod.getBeanType().getName().endsWith("BasicErrorController")) {
                 continue;
             }
 
@@ -134,35 +139,55 @@ public final class SpringEndpointDiscovery {
     }
 
     private static List<String> queryParamsOf(HandlerMethod handlerMethod) {
-        Method method = handlerMethod.getMethod();
-        List<String> names = new ArrayList<>();
-        for (int i = 0; i < method.getParameterCount(); i++) {
-            SynthesizingMethodParameter parameter = new SynthesizingMethodParameter(method, i);
+        return queryParameters(handlerMethod).stream().map(QueryParameter::name).toList();
+    }
+
+    /**
+     * Returns named {@code @RequestParam} declarations with requiredness and type
+     * metadata. Parameters without an explicit name and without discoverable Java
+     * parameter names (for example an unannotated parameter map) are skipped.
+     */
+    public static List<QueryParameter> queryParameters(HandlerMethod handlerMethod) {
+        Objects.requireNonNull(handlerMethod, "handlerMethod");
+        Map<String, QueryParameter> parameters = new LinkedHashMap<>();
+        for (MethodParameter parameter : handlerParameters(handlerMethod)) {
             RequestParam requestParam = parameter.getParameterAnnotation(RequestParam.class);
             if (requestParam == null) {
                 continue;
             }
             String name = firstNonBlank(requestParam.name(), requestParam.value(), parameter.getParameterName());
-            if (name != null && !names.contains(name)) {
-                names.add(name);
+            if (name == null || parameters.containsKey(name)) {
+                continue;
             }
+            boolean hasDefault = !ValueConstants.DEFAULT_NONE.equals(requestParam.defaultValue());
+            boolean required = requestParam.required()
+                    && !hasDefault
+                    && parameter.getParameterType() != Optional.class;
+            parameters.put(name, new QueryParameter(name, required, parameter.getParameterType()));
         }
-        return List.copyOf(names);
+        return List.copyOf(parameters.values());
     }
 
     private static String publicReasonOf(HandlerMethod handlerMethod) {
-        PublicEndpoint methodAnnotation = AnnotatedElementUtils.findMergedAnnotation(
-                handlerMethod.getMethod(), PublicEndpoint.class);
-        if (methodAnnotation != null) {
-            return annotationReason(methodAnnotation);
+        String methodReason = publicReasonOf(handlerMethod.getMethod());
+        if (methodReason != null) {
+            return methodReason;
         }
-        PublicEndpoint typeAnnotation = AnnotatedElementUtils.findMergedAnnotation(
-                handlerMethod.getBeanType(), PublicEndpoint.class);
-        return typeAnnotation == null ? null : annotationReason(typeAnnotation);
+        return publicReasonOf(handlerMethod.getBeanType());
     }
 
-    private static String annotationReason(PublicEndpoint annotation) {
-        String reason = annotation.reason() == null ? "" : annotation.reason().trim();
+    private static String publicReasonOf(java.lang.reflect.AnnotatedElement element) {
+        PublicEndpoint annotationsModule = AnnotatedElementUtils.findMergedAnnotation(element, PublicEndpoint.class);
+        if (annotationsModule != null) {
+            return annotationReason(annotationsModule.reason());
+        }
+        io.ownercheck.spring.junit.PublicEndpoint springModule = AnnotatedElementUtils.findMergedAnnotation(
+                element, io.ownercheck.spring.junit.PublicEndpoint.class);
+        return springModule == null ? null : annotationReason(springModule.reason());
+    }
+
+    private static String annotationReason(String rawReason) {
+        String reason = rawReason == null ? "" : rawReason.trim();
         return reason.isEmpty() ? PUBLIC_ANNOTATION_EVIDENCE : PUBLIC_ANNOTATION_EVIDENCE + ": " + reason;
     }
 
@@ -213,14 +238,24 @@ public final class SpringEndpointDiscovery {
 
     /** Exposes request-body detection on discovered handlers. */
     public static Class<?> requestBodyType(HandlerMethod handlerMethod) {
-        for (int i = 0; i < handlerMethod.getMethodParameters().length; i++) {
-            SynthesizingMethodParameter parameter = new SynthesizingMethodParameter(
-                    handlerMethod.getMethod(), i);
+        for (MethodParameter parameter : handlerParameters(handlerMethod)) {
             if (parameter.hasParameterAnnotation(RequestBody.class)) {
                 return parameter.getParameterType();
             }
         }
         return null;
+    }
+
+    /**
+     * Uses Spring's handler parameters so annotations declared on implemented
+     * interfaces (OpenAPI-generated APIs, for example) are visible.
+     */
+    private static MethodParameter[] handlerParameters(HandlerMethod handlerMethod) {
+        MethodParameter[] parameters = handlerMethod.getMethodParameters();
+        for (MethodParameter parameter : parameters) {
+            parameter.initParameterNameDiscovery(PARAMETER_NAMES);
+        }
+        return parameters;
     }
 
     /** Returns the handler mapping used by this discovery instance. */

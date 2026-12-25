@@ -31,7 +31,7 @@ class DefaultAttackPlannerTest {
             new EndpointSpec(HttpMethod.GET, "/api/orders/{orderId}/items/{itemId}");
 
     @Test
-    void plansReadOnlyChecksBeforeMutatingChecksAndNeverPlansPost() {
+    void plansReadOnlyChecksBeforeMutatingChecksAndNeverPlansCollectionPost() {
         List<EndpointSpec> endpoints = List.of(DELETE_ORDER, PATCH_ORDER, PUT_ORDER, POST_ORDER, GET_ORDER);
         List<SeededResource> seeds = List.of(
                 seed(DELETE_ORDER, "4"),
@@ -57,6 +57,29 @@ class DefaultAttackPlannerTest {
                 List.of(new SeededResource(POST_ORDER, "alice", "9", Set.of("CANARY-X"))));
 
         assertTrue(plan.isEmpty());
+    }
+
+    @Test
+    void plansPostTargetsThatCarryAForeignResourceId() {
+        EndpointSpec cancel = new EndpointSpec(HttpMethod.POST, "/api/orders/{id}/cancel");
+        List<TestCase> plan = new DefaultAttackPlanner("bob").plan(
+                List.of(cancel),
+                List.of(seed(GET_ORDER, "42")));
+
+        assertEquals(1, plan.size());
+        assertEquals("POST /api/orders/42/cancel as bob", plan.get(0).requestSummary());
+        assertTrue(plan.get(0).mutating());
+    }
+
+    @Test
+    void plansCollectionListGetsUsingAResourceSeed() {
+        EndpointSpec list = new EndpointSpec(HttpMethod.GET, "/api/orders");
+        List<TestCase> plan = new DefaultAttackPlanner("bob").plan(
+                List.of(list),
+                List.of(seed(GET_ORDER, "7")));
+
+        assertEquals(1, plan.size());
+        assertEquals("GET /api/orders as bob", plan.get(0).requestSummary());
     }
 
     @Test

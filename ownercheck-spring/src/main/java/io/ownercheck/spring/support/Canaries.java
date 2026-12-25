@@ -13,6 +13,7 @@ public final class Canaries {
 
     public static final String OWNER_PREFIX = "OC-CANARY-";
     public static final String ATTACKER_PREFIX = "OC-ATTACK-";
+    static final int MAX_SCAN_DEPTH = 32;
 
     private Canaries() {
     }
@@ -48,12 +49,12 @@ public final class Canaries {
             return Set.of();
         }
         Set<String> found = new LinkedHashSet<>();
-        collect(root, found);
+        collect(root, found, 0);
         return Set.copyOf(found);
     }
 
-    private static void collect(JsonNode node, Set<String> found) {
-        if (node == null) {
+    private static void collect(JsonNode node, Set<String> found, int depth) {
+        if (node == null || depth > MAX_SCAN_DEPTH) {
             return;
         }
         if (node.isTextual()) {
@@ -64,7 +65,7 @@ public final class Canaries {
             return;
         }
         if (node.isContainerNode()) {
-            node.elements().forEachRemaining(child -> collect(child, found));
+            node.elements().forEachRemaining(child -> collect(child, found, depth + 1));
         }
     }
 

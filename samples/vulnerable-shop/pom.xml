@@ -25,10 +25,14 @@
             <artifactId>spring-boot-starter-test</artifactId>
             <scope>test</scope>
         </dependency>
-        <!-- Compile scope because this sample uses @PublicEndpoint in main source code. -->
+        <dependency>
+            <groupId>io.ownercheck</groupId>
+            <artifactId>ownercheck-core</artifactId>
+        </dependency>
         <dependency>
             <groupId>io.ownercheck</groupId>
             <artifactId>ownercheck-spring</artifactId>
+            <scope>test</scope>
         </dependency>
     </dependencies>
 

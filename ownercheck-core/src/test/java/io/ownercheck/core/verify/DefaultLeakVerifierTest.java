@@ -122,14 +122,73 @@ class DefaultLeakVerifierTest {
     }
 
     @Test
-    void refusesToAttackPostEndpoints() {
+    void treatsSuccessfulPostWithOwnerCanaryAsVulnerable() {
         EndpointSpec post = new EndpointSpec(HttpMethod.POST, "/api/orders/{id}/cancel");
         TestCase testCase = new TestCase(post, new SeededResource(post, "alice", "42", Set.of(CANARY)), "bob");
 
         Finding finding = verifier.verify(testCase, ResponseSnapshot.of(200, CANARY));
 
-        assertEquals(FindingStatus.UNVERIFIED, finding.status());
-        assertTrue(finding.evidence().contains("POST"));
+        assertEquals(FindingStatus.VULNERABLE, finding.status());
+        assertTrue(finding.evidence().contains(CANARY));
+    }
+
+    @Test
+    void matchesJsonEscapedAndUrlEncodedCanaries() {
+        Finding escaped = verifier.verify(
+                getCase(),
+                ResponseSnapshot.of(200, "{\"name\":\"CANARY-ORDER-\\u0039\\u0039\\u0031\"}"));
+        Finding encoded = verifier.verify(
+                getCase(),
+                ResponseSnapshot.of(200, "name=CANARY-ORDER-991".replace("CANARY-ORDER-991", "CANARY-ORDER%2D991")));
+
+        assertEquals(FindingStatus.VULNERABLE, escaped.status());
+        assertEquals(FindingStatus.VULNERABLE, encoded.status());
+    }
+
+    @Test
+    void marksStructuredGetLeakWhenBodiesMatchWithoutRepeatingTheCanary() {
+        ResponseSnapshot snapshot = new ResponseSnapshot(
+                200,
+                "{\"id\":42,\"owner\":\"alice\",\"secret\":\"hidden\"}",
+                Map.of(),
+                MutationObservation.notObserved(),
+                "{\"id\":42,\"owner\":\"alice\",\"secret\":\"hidden\",\"note\":\"" + CANARY + "\"}");
+        Finding mismatch = verifier.verify(getCase(), snapshot);
+        assertEquals(FindingStatus.SAFE, mismatch.status());
+
+        ResponseSnapshot matched = new ResponseSnapshot(
+                200,
+                "{\"id\":42,\"note\":\"" + CANARY + "\"}",
+                Map.of(),
+                MutationObservation.notObserved(),
+                "{\"id\":42,\"note\":\"" + CANARY + "\"}");
+        // Canary is present, so this is the ordinary canary path.
+        assertEquals(FindingStatus.VULNERABLE, verifier.verify(getCase(), matched).status());
+
+        ResponseSnapshot omittedCanary = new ResponseSnapshot(
+                200,
+                "{\"id\":42,\"owner\":\"alice\"}",
+                Map.of(),
+                MutationObservation.notObserved(),
+                "{\"id\":42,\"owner\":\"alice\"}");
+        // Baseline does not contain the canary, so identical bodies are not proof.
+        assertEquals(FindingStatus.SAFE, verifier.verify(getCase(), omittedCanary).status());
+
+        ResponseSnapshot structured = new ResponseSnapshot(
+                200,
+                "{\"id\":42,\"owner\":\"alice\",\"note\":\"" + CANARY + "\"} ",
+                Map.of(),
+                MutationObservation.notObserved(),
+                "{\"id\":42,\"owner\":\"alice\",\"note\":\"" + CANARY + "\"}");
+        assertEquals(FindingStatus.VULNERABLE, verifier.verify(getCase(), structured).status());
+    }
+
+    @Test
+    void honorsConfiguredDenialStatuses() {
+        DefaultLeakVerifier custom = new DefaultLeakVerifier(new VerificationOptions(Set.of(401, 403, 404, 422)));
+        Finding finding = custom.verify(getCase(), ResponseSnapshot.of(422, "{\"error\":\"not yours\"}"));
+        assertEquals(FindingStatus.SAFE, finding.status());
+        assertEquals(FindingStatus.UNVERIFIED, verifier.verify(getCase(), ResponseSnapshot.of(422, "")).status());
     }
 
     private static TestCase getCase() {

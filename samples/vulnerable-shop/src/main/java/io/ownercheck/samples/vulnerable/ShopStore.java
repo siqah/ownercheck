@@ -26,6 +26,10 @@ public class ShopStore {
         return Optional.ofNullable(orders.get(id));
     }
 
+    public java.util.List<ShopOrder> listOrders() {
+        return java.util.List.copyOf(orders.values());
+    }
+
     public Optional<ShopOrder> replaceOrderName(long id, String name) {
         return Optional.ofNullable(orders.computeIfPresent(id,
                 (key, existing) -> new ShopOrder(existing.id(), existing.ownerId(), name)));
@@ -48,6 +52,15 @@ public class ShopStore {
 
     public Optional<ShopItem> findItem(long itemId) {
         return Optional.ofNullable(items.get(itemId));
+    }
+
+    public Optional<ShopItem> replaceItemName(long itemId, String name) {
+        return Optional.ofNullable(items.computeIfPresent(itemId,
+                (key, existing) -> new ShopItem(existing.id(), existing.orderId(), existing.ownerId(), name)));
+    }
+
+    public boolean deleteItem(long itemId) {
+        return items.remove(itemId) != null;
     }
 
     public record ShopOrder(long id, String ownerId, String name) {

@@ -8,6 +8,7 @@ import io.ownercheck.spring.junit.OwnerSeed;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
@@ -22,6 +23,7 @@ import java.util.function.Supplier;
 public final class SeedRegistry {
 
     private final Map<RecipeKey, SeedRecipe> recipes = new LinkedHashMap<>();
+    private final Map<RecipeKey, Map<String, String>> creatorQueries = new LinkedHashMap<>();
     private final Map<RecipeKey, SeededResource> directSeeds = new LinkedHashMap<>();
 
     /** Registers or replaces an explicit payload recipe for a POST creating endpoint. */
@@ -43,6 +45,23 @@ public final class SeedRegistry {
         }
         RecipeKey key = new RecipeKey(method, normalizePath(pathTemplate));
         recipes.put(key, new SeedRecipe(supplier, canaryValues == null ? null : Set.copyOf(canaryValues), origin));
+        return this;
+    }
+
+    /**
+     * Registers explicit query-parameter values for a POST creating endpoint. These
+     * values are sent for Tier 1 recipes and Tier 2 auto-creation and override values
+     * declared by {@code @OwnerSeed(query = ...)}.
+     */
+    public SeedRegistry registerQuery(HttpMethod method, String pathTemplate, Map<String, String> values) {
+        Objects.requireNonNull(method, "method");
+        Objects.requireNonNull(values, "values");
+        if (method != HttpMethod.POST) {
+            throw new IllegalArgumentException(
+                    "Seed query parameters must target POST creating endpoints, got " + method);
+        }
+        RecipeKey key = new RecipeKey(method, normalizePath(pathTemplate));
+        creatorQueries.put(key, validateQueryValues(values, "seed query parameters"));
         return this;
     }
 
@@ -89,7 +108,11 @@ public final class SeedRegistry {
                     }
                     RecipeKey key = new RecipeKey(creatorMethod, normalizePath(annotation.endpoint()));
                     String origin = "@OwnerSeed " + source.getClass().getSimpleName() + "." + method.getName();
+                    Map<String, String> annotationQuery = parseOwnerSeedQuery(annotation.query(), describe(method));
                     recipes.putIfAbsent(key, new SeedRecipe(() -> invoke(source, method), null, origin));
+                    if (!annotationQuery.isEmpty()) {
+                        creatorQueries.putIfAbsent(key, annotationQuery);
+                    }
                 }
             }
         }
@@ -101,24 +124,67 @@ public final class SeedRegistry {
         return Optional.ofNullable(recipes.get(new RecipeKey(method, normalizePath(pathTemplate))));
     }
 
+    /** Returns explicit query-parameter values for a creating endpoint, if registered. */
+    public Optional<Map<String, String>> queryFor(HttpMethod method, String pathTemplate) {
+        Objects.requireNonNull(method, "method");
+        return Optional.ofNullable(creatorQueries.get(new RecipeKey(method, normalizePath(pathTemplate))));
+    }
+
     /** Returns a ready-made seed whose endpoint exactly matches the target, if present. */
     public Optional<SeededResource> directSeedFor(EndpointSpec target) {
         return Optional.ofNullable(directSeeds.get(recipeKey(target)));
     }
 
     static String normalizePath(String pathTemplate) {
-        Objects.requireNonNull(pathTemplate, "pathTemplate");
-        String path = pathTemplate.trim();
-        if (path.isEmpty()) {
-            throw new IllegalArgumentException("Seed endpoint must not be blank");
+        return io.ownercheck.spring.support.EndpointPaths.normalize(pathTemplate);
+    }
+
+    private static Map<String, String> validateQueryValues(Map<String, String> values, String context) {
+        Map<String, String> result = new LinkedHashMap<>();
+        for (Map.Entry<String, String> entry : values.entrySet()) {
+            String name = entry.getKey();
+            String value = entry.getValue();
+            if (name == null || name.isBlank()) {
+                throw new IllegalArgumentException(context + " must not contain a blank query parameter name");
+            }
+            if (value == null || value.isBlank()) {
+                throw new IllegalArgumentException(
+                        context + " must not contain a blank value for query parameter '" + name.trim() + "'");
+            }
+            result.put(name.trim(), value);
         }
-        if (!path.startsWith("/")) {
-            path = "/" + path;
+        return Collections.unmodifiableMap(result);
+    }
+
+    private static Map<String, String> parseOwnerSeedQuery(String[] entries, String methodDescription) {
+        if (entries == null || entries.length == 0) {
+            return Map.of();
         }
-        while (path.length() > 1 && path.endsWith("/")) {
-            path = path.substring(0, path.length() - 1);
+        Map<String, String> parsed = new LinkedHashMap<>();
+        for (String entry : entries) {
+            if (entry == null) {
+                throw new IllegalArgumentException(
+                        "@OwnerSeed query entries must not be null on " + methodDescription);
+            }
+            int separator = entry.indexOf('=');
+            if (separator <= 0) {
+                throw new IllegalArgumentException(
+                        "@OwnerSeed query entry must use name=value syntax: '" + entry
+                                + "' on " + methodDescription);
+            }
+            String name = entry.substring(0, separator).trim();
+            String value = entry.substring(separator + 1).trim();
+            if (name.isEmpty() || value.isEmpty()) {
+                throw new IllegalArgumentException(
+                        "@OwnerSeed query entry needs a non-blank name and value: '" + entry
+                                + "' on " + methodDescription);
+            }
+            if (parsed.putIfAbsent(name, value) != null) {
+                throw new IllegalArgumentException(
+                        "@OwnerSeed has duplicate query parameter '" + name + "' on " + methodDescription);
+            }
         }
-        return path;
+        return Collections.unmodifiableMap(parsed);
     }
 
     private static RecipeKey recipeKey(EndpointSpec endpoint) {
