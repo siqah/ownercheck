@@ -177,10 +177,10 @@ sequenceDiagram
 
 | Module | Job | Why it is separate |
 | --- | --- | --- |
-| `ownercheck-annotations` | Compile-scope `@PublicEndpoint` for production code | Avoids a compile dependency on the test library |
-| `ownercheck-core` | Models, `@PublicEndpoint`, attack order, leak rules, reports | Pure Java, easy to test, no Spring |
+| `ownercheck-annotations` | Compile-scope `@PublicEndpoint` for production code | Annotation-only artifact; avoids a dependency on core or the test library |
+| `ownercheck-core` | Models, attack order, leak rules, reports | Pure Java, easy to test, no Spring |
 | `ownercheck-spring` | Find routes, log in as two users, seed data, send MockMvc requests | Talks to Spring Boot tests |
-| `ownercheck-testgen` | Turn confirmed leaks into JUnit regression tests | Keeps a fixed bug from coming back |
+| `ownercheck-testgen` | Turn confirmed leaks into JUnit regression-test scaffolds | Keeps a fixed bug from coming back while you wire the test to your app |
 | `github-action` | Summarize a report in CI | Fails a job when a leak is confirmed |
 | `samples/vulnerable-shop` | Demo app with planted bugs | Shows that ownercheck catches real leaks |
 | `samples/secure-shop` | Demo app with owner checks | Shows that ownercheck does not invent bugs |
@@ -279,7 +279,7 @@ Each target endpoint gets a fresh User A seed, so attacking one endpoint cannot 
 record another endpoint needs. That is isolation between checks, not a rollback: attack
 requests really change the test application. To clean up created rows, files, or other
 external state, register `.afterAudit(report -> cleanup())`. The callback runs once after
-the JSON and HTML reports are written and before failure gates throw, so it still runs when
+the JSON, HTML, and SARIF reports are written and before failure gates throw, so it still runs when
 the audit fails with an `OwnerCheckFailureException`. Multiple callbacks run in registration
 order. If cleanup fails while another failure is already being thrown, the cleanup error is
 attached as suppressed so the real audit failure is not hidden.

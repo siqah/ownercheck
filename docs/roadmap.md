@@ -46,9 +46,9 @@ These were specified in the original plan and are still absent.
 | Priority | Feature | Why it matters |
 | --- | --- | --- |
 | P0 | Phase 2 benchmarks on 3 real Spring Boot repositories | Done: see [`benchmarks.md`](benchmarks.md). RealWorld Boot 2 did not run. |
-| P0 | `ownercheck-testgen` | Done: emits a standalone JUnit class per confirmed leak |
-| P0 | `github-action`, SARIF, and PR comments | Done: SARIF writer, composite Action, job summary |
-| P1 | Published Maven artifact and changelog | Changelog and LICENSE exist. Maven Central is not published. |
+| P0 | `ownercheck-testgen` | Partial: emits a standalone evidence-asserting JUnit scaffold per confirmed leak; live request replay is not generated |
+| P0 | `github-action`, SARIF, and PR comments | Partial: SARIF writer, composite Action, and job summary are done; PR comment posting is not wired |
+| P1 | Published Maven artifact and changelog | Changelog and LICENSE exist. Maven Central is not published; no signing, source/javadoc, or deploy workflow yet |
 
 ## 2. Library gaps that block real apps
 
@@ -104,8 +104,8 @@ Build these after seeding and verification work on real CRUD APIs.
 | 0 | Docs and code-quality bar | `how-it-works.md`, `code-check.md`, escaped reports, and sample outcomes stay true |
 | 1 | Seeding, id extraction, attack-body API, `failOnUnverified` | A typical CRUD app can verify most owner-scoped routes |
 | 2 | Phase 2 on 3 open-source Spring Boot repos | Measured numbers are in `docs/benchmarks.md` |
-| 3 | `ownercheck-testgen` | Done |
-| 4 | GitHub Action, SARIF, PR comment | Done: Action writes a job summary from the JSON report |
+| 3 | `ownercheck-testgen` | Partial: evidence-asserting scaffolds generated; wire to MockMvc before using as replay tests |
+| 4 | GitHub Action, SARIF, PR comment | Partial: Action writes job summary from JSON report; PR comment posting not wired |
 | 5 | Broader IDOR classes and isolation hooks | Done except automatic rollback; `.afterAudit(...)` remains the cleanup hook |
 
 ## Rules to keep

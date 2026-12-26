@@ -402,7 +402,7 @@ public final class OwnerCheck {
         }
 
         /**
-         * Registers a cleanup callback invoked once per {@link #run()} after both reports
+         * Registers a cleanup callback invoked once per {@link #run()} after all reports
          * are written and before configured failure gates throw. Callbacks run in
          * registration order and receive the completed report, or {@code null} if an
          * unexpected failure occurred before a report could be built. If cleanup throws

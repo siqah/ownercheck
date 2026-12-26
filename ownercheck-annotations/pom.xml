@@ -7,17 +7,10 @@
     <parent>
         <groupId>io.ownercheck</groupId>
         <artifactId>ownercheck-parent</artifactId>
-        <version>0.1.0-SNAPSHOT</version>
+        <version>0.2.0-SNAPSHOT</version>
     </parent>
 
     <artifactId>ownercheck-annotations</artifactId>
     <name>ownercheck-annotations</name>
     <description>Compile-safe annotations for marking public endpoints without depending on ownercheck-spring</description>
-
-    <dependencies>
-        <dependency>
-            <groupId>io.ownercheck</groupId>
-            <artifactId>ownercheck-core</artifactId>
-        </dependency>
-    </dependencies>
 </project>

@@ -41,7 +41,7 @@ public final class SarifReportWriter {
         json.append("      \"tool\": {\n");
         json.append("        \"driver\": {\n");
         json.append("          \"name\": \"ownercheck\",\n");
-        json.append("          \"informationUri\": \"https://github.com/ownercheck/ownercheck\",\n");
+        json.append("          \"informationUri\": \"https://github.com/siqah/ownercheck\",\n");
         json.append("          \"rules\": [\n");
         json.append("            {\"id\": \"BOLA\", \"shortDescription\": {\"text\": \"Broken object level authorization\"}}\n");
         json.append("          ]\n");

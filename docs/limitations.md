@@ -403,7 +403,7 @@ the boundaries of a clean report are clear.
   the same application state and report directory can interfere with each other's data and
   overwrite reports. Run ownercheck audits sequentially or give each class an isolated
   context and report directory.
-- **Failure gate timing.** Both gates run after both reports are written and after
+- **Failure gate timing.** Both gates run after all three reports are written and after
   `.afterAudit(...)` cleanup callbacks complete, and throw the same
   `OwnerCheckFailureException`; inspect `failure.report()` to see which gate tripped.
   `failOnVulnerabilities` defaults to `true` and trips only on `VULNERABLE` findings.
@@ -411,8 +411,14 @@ the boundaries of a clean report are clear.
   `unverifiedCount > 0`. `PUBLIC_ALLOWED` endpoints do not count as unverified. A project
   that leaves the coverage gate off must still review `unverifiedCount` itself.
 - **CI output.** JSON, HTML, and SARIF are written locally. The `github-action` reads
-  the JSON report, writes a job summary, and can fail on `VULNERABLE` findings. Maven
-  Central is not published.
+  the JSON report, writes a job summary, and can fail on `VULNERABLE` findings. It does
+  not post a pull-request comment by itself; `summarize.sh` can also write the summary to
+  `OWNERCHECK_COMMENT_FILE` for a later workflow step to post. Maven Central is not
+  published; there is no signed release, source/javadoc jar, or deploy workflow yet.
+- **Regression-test generation.** `ownercheck-testgen` reads only the JSON report and
+  emits self-contained JUnit classes that assert the recorded evidence. It does not
+  reconstruct live MockMvc requests, seed payloads, or identity headers, so generated
+  classes must be wired to the application's test setup before they replay the attack.
 
 ## 6. Remaining work
 

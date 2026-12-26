@@ -31,6 +31,7 @@ class SarifAndMergeTest {
 
         String sarif = Files.readString(tempDir.resolve(SarifReportWriter.SARIF_FILE_NAME));
         assertTrue(sarif.contains("\"version\": \"2.1.0\""));
+        assertTrue(sarif.contains("https://github.com/siqah/ownercheck"));
         assertTrue(sarif.contains("\"level\": \"error\""));
         assertTrue(sarif.contains("CANARY-1"));
         assertTrue(sarif.contains("shop <x>") || sarif.contains("shop \\u003cx\\u003e"));

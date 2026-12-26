@@ -25,6 +25,10 @@ All notable changes to ownercheck are documented in this file.
   identity helpers, `ownercheck-annotations`, `ownercheck-testgen`, and a GitHub Action.
 - `@PublicEndpoint` can be used from `ownercheck-annotations` without a compile-scope
   dependency on `ownercheck-spring`.
+- `@PublicEndpoint` now lives in the annotation-only `ownercheck-annotations` jar, and
+  reactor module versions match `0.2.0-SNAPSHOT`.
+- `ownercheck-testgen` builds a runnable CLI jar with a main class, and SARIF output
+  points `informationUri` at the project repository.
 
 ## 0.1.0-SNAPSHOT
 

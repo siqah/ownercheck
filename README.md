@@ -8,7 +8,7 @@ HTTP requests through `MockMvc`, and only reports `VULNERABLE` when there is con
 evidence that User B read or changed User A's data. Results are written as JSON, HTML,
 and SARIF reports, and the test fails by default when a vulnerability is confirmed.
 
-> **Status: 0.1.0-SNAPSHOT / 0.2.0-SNAPSHOT work in tree.** The library, samples,
+> **Status: 0.2.0-SNAPSHOT.** The library, samples,
 > test generator, SARIF output, and GitHub Action are in this repository. Artifacts
 > are installed locally with `mvn install`. They are not published to Maven Central.
 
@@ -16,10 +16,10 @@ and SARIF reports, and the test fails by default when a vulnerability is confirm
 
 | Module | Purpose |
 | --- | --- |
-| `ownercheck-annotations` | Compile-scope `@PublicEndpoint` dependency for application code. Pulls in `ownercheck-core` and does not depend on `ownercheck-spring`. |
-| `ownercheck-core` | Framework-free models (`EndpointSpec`, `SeededResource`, `TestCase`, `Finding`, `AuditReport`), `@PublicEndpoint`, `AttackPlanner`, `LeakVerifier`, JSON/HTML/SARIF writers. Has **no Spring dependencies**. |
+| `ownercheck-annotations` | Compile-scope `@PublicEndpoint` annotation for application code. Annotation-only; does not depend on `ownercheck-core` or `ownercheck-spring`. |
+| `ownercheck-core` | Framework-free models (`EndpointSpec`, `SeededResource`, `TestCase`, `Finding`, `AuditReport`), `AttackPlanner`, `LeakVerifier`, JSON/HTML/SARIF writers. Has **no Spring dependencies**; depends on `ownercheck-annotations`. |
 | `ownercheck-spring` | Spring Boot integration: endpoint discovery, fluent `OwnerCheck` builder, three-tier seeding, `MockMvc` attack executor, JUnit 5 extension. |
-| `ownercheck-testgen` | Reads `ownercheck-report.json` and writes one JUnit regression class per `VULNERABLE` finding. |
+| `ownercheck-testgen` | Reads `ownercheck-report.json` and writes one JUnit regression-test scaffold per `VULNERABLE` finding. |
 | `github-action` | Reads the JSON report, writes a job summary, and can fail the job on confirmed leaks. |
 | `samples/vulnerable-shop` | Sample app with planted BOLAs. Its audit test expects 10 endpoints, 9 `VULNERABLE`, 1 `PUBLIC_ALLOWED`. |
 | `samples/secure-shop` | Sample app with ownership checks. Its audit test expects 10 endpoints, 0 `VULNERABLE`, 9 `SAFE`, 1 `PUBLIC_ALLOWED`. |
@@ -40,7 +40,7 @@ Add the test dependency:
 <dependency>
   <groupId>io.ownercheck</groupId>
   <artifactId>ownercheck-spring</artifactId>
-  <version>0.1.0-SNAPSHOT</version>
+  <version>0.2.0-SNAPSHOT</version>
   <scope>test</scope>
 </dependency>
 ```
@@ -48,7 +48,7 @@ Add the test dependency:
 Gradle:
 
 ```kotlin
-testImplementation("io.ownercheck:ownercheck-spring:0.1.0-SNAPSHOT")
+testImplementation("io.ownercheck:ownercheck-spring:0.2.0-SNAPSHOT")
 ```
 
 Install the snapshot locally first (`mvn install`). Maven Central is not published.
@@ -95,7 +95,7 @@ declare an `AuditReport` parameter to inspect the same result. With
 `failOnVulnerabilities(true)` (the default) the extension throws
 `OwnerCheckFailureException` when a vulnerability is confirmed; with
 `failOnUnverified(true)` it also throws when any in-scope endpoint is `UNVERIFIED`.
-Both gates run **after** writing both reports, so a failing run still leaves the evidence
+Both gates run **after** writing all three reports, so a failing run still leaves the evidence
 on disk.
 
 You can also skip the extension and call the builder directly:
@@ -364,7 +364,7 @@ OwnerCheck.with(mockMvc)
     .run();
 ```
 
-Callbacks run once per `.run()` in registration order **after** the JSON and HTML reports
+Callbacks run once per `.run()` in registration order **after** the JSON, HTML, and SARIF reports
 are written and **before** the configured failure gates throw, so cleanup still happens when
 `.failOnVulnerabilities(true)` or `.failOnUnverified(true)` fails the test. The callback
 receives the completed `AuditReport` (or `null` if an unexpected failure happened before a
@@ -386,6 +386,12 @@ end of the test, but only when rollback is actually safe:
   flush/commit-time validation or database errors and can make the audit behave differently
   from production. Prefer explicit `.afterAudit(...)` cleanup when you need realistic
   commits; either way, use an isolated test database or container.
+
+`ownercheck-testgen` emits self-contained regression-test scaffolds that assert recorded
+evidence; it does not reconstruct live MockMvc requests or identity headers. Wire the
+generated class to your application's test setup before treating it as a replay test.
+The GitHub Action writes a job summary and optional comment file, but does not post PR
+comments itself.
 
 ## Configuration API
 
@@ -451,17 +457,21 @@ These files are written to the directory from `.reportTo(...)`:
   `pathTemplate`, `requestSummary`, `responseStatus`, and `evidence`.
 - `ownercheck-report.html` — self-contained HTML report. The verified/unverified counts and
   a coverage warning (when any endpoint is `UNVERIFIED`) are shown at the top, followed by
-  findings grouped with status badges and evidence.
+  findings listed with status badges, HTTP status, and evidence.
 - `ownercheck-report.sarif` — SARIF 2.1.0 log for CI code scanning.
 
-Generate regression tests from a report:
+Generate regression test scaffolds from a report (build the runnable CLI jar first):
 
 ```bash
-java -cp ownercheck-testgen/target/ownercheck-testgen-0.1.0-SNAPSHOT.jar \
-  io.ownercheck.testgen.RegressionTestGenerator \
+mvn -q -pl ownercheck-testgen -am package -DskipTests
+java -jar ownercheck-testgen/target/ownercheck-testgen-0.2.0-SNAPSHOT.jar \
   samples/vulnerable-shop/target/ownercheck/ownercheck-report.json \
   target/generated-ownercheck-tests
 ```
+
+The generated classes assert the recorded finding evidence. They are starting points for
+your own MockMvc regression tests; connect them to your application's test setup and
+identities before relying on them as live request replays.
 
 Example summary from `samples/vulnerable-shop`:
 
